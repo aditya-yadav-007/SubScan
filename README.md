@@ -1,4 +1,4 @@
-# NetScanner 🔍
+# SubScan 🔍
 
 A Python-based network scanning and host enumeration tool for reconnaissance on local networks.
 
@@ -6,6 +6,7 @@ A Python-based network scanning and host enumeration tool for reconnaissance on 
 
 ## Features
 
+- **Auto Interface Detection** — Runs `ip addr`/`ifconfig` (Linux/Mac) or `ipconfig` (Windows) to list active interfaces; pick one or enter manually
 - **Host Discovery** — ICMP ping sweep via Scapy (TCP fallback if unavailable)
 - **Port Scanning** — Multi-threaded TCP connect scan with 3 selectable modes
 - **Service Identification** — Maps open ports to known service names
@@ -27,10 +28,10 @@ pip install scapy
 ## Usage
 
 ```bash
-sudo python3 netscanner.py
+sudo python3 SubScan.py
 ```
 
-1. Enter your IP address and subnet mask (e.g. `255.255.255.0` or `/24`)
+1. Active interfaces are auto-detected — select one or press `M` for manual entry
 2. Select port scan mode:
    - `[1]` Common ports (~150 well-known ports)
    - `[2]` Full range (1–65535)

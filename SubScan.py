@@ -10,6 +10,9 @@ import ipaddress
 import threading
 import sys
 import os
+import re
+import platform
+import subprocess
 import datetime
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
@@ -106,6 +109,96 @@ def banner():
 ║   Network Scanning & Host Enumeration Tool  ║
 ╚══════════════════════════════════════════════╝{C.RESET}
 """)
+
+# ──────────────────────────────────────────────
+# AUTO DETECT IP + SUBNET
+# ──────────────────────────────────────────────
+def auto_detect_interfaces() -> list:
+    """
+    Runs ipconfig (Windows) or ip addr / ifconfig (Linux/Mac)
+    Returns list of dicts: {iface, ip, subnet, prefix}
+    """
+    results = []
+    os_type = platform.system()
+
+    try:
+        if os_type == "Windows":
+            out = subprocess.check_output("ipconfig", shell=True, text=True, stderr=subprocess.DEVNULL)
+            iface, ip, mask = None, None, None
+            for line in out.splitlines():
+                line = line.strip()
+                if line.endswith(':') and not line.startswith(' '):
+                    iface = line.rstrip(':')
+                    ip, mask = None, None
+                m = re.search(r'IPv4 Address[.\s]+:\s*([\d.]+)', line)
+                if m: ip = m.group(1)
+                m = re.search(r'Subnet Mask[.\s]+:\s*([\d.]+)', line)
+                if m: mask = m.group(1)
+                if ip and mask and iface:
+                    try:
+                        net = ipaddress.IPv4Network(f"{ip}/{mask}", strict=False)
+                        results.append({"iface": iface, "ip": ip, "subnet": mask, "prefix": net.prefixlen, "network": net})
+                        ip, mask = None, None
+                    except: pass
+
+        else:
+            # Try `ip addr` first (modern Linux)
+            try:
+                out = subprocess.check_output(["ip", "addr"], text=True, stderr=subprocess.DEVNULL)
+                iface = None
+                for line in out.splitlines():
+                    m = re.match(r'^\d+:\s+(\S+):', line)
+                    if m: iface = m.group(1)
+                    m = re.search(r'inet\s+([\d.]+)/(\d+)', line)
+                    if m and iface:
+                        ip, prefix = m.group(1), int(m.group(2))
+                        if not ip.startswith('127'):
+                            net = ipaddress.IPv4Network(f"{ip}/{prefix}", strict=False)
+                            results.append({"iface": iface, "ip": ip, "subnet": str(net.netmask), "prefix": prefix, "network": net})
+            except FileNotFoundError:
+                # Fallback: ifconfig
+                out = subprocess.check_output(["ifconfig"], text=True, stderr=subprocess.DEVNULL)
+                iface = None
+                for line in out.splitlines():
+                    m = re.match(r'^(\S+)', line)
+                    if m: iface = m.group(1).rstrip(':')
+                    m = re.search(r'inet\s+([\d.]+)\s+netmask\s+([\d.]+)', line)
+                    if m and iface:
+                        ip, mask = m.group(1), m.group(2)
+                        if not ip.startswith('127'):
+                            net = ipaddress.IPv4Network(f"{ip}/{mask}", strict=False)
+                            results.append({"iface": iface, "ip": ip, "subnet": mask, "prefix": net.prefixlen, "network": net})
+    except Exception as e:
+        print(f"{C.YELLOW}[!] Auto-detect failed: {e}{C.RESET}")
+
+    return results
+
+
+def select_interface(interfaces: list):
+    """Let user pick an interface or enter manually."""
+    if not interfaces:
+        print(f"{C.YELLOW}[!] No interfaces auto-detected. Manual entry required.{C.RESET}\n")
+        return None, None
+
+    print(f"{C.BOLD}Detected Interfaces:{C.RESET}")
+    for i, iface in enumerate(interfaces):
+        print(f"  {C.YELLOW}[{i+1}]{C.RESET} {iface['iface']:<20} {C.GREEN}{iface['ip']}{C.RESET}/{iface['prefix']}  →  {iface['network']}")
+    print(f"  {C.YELLOW}[M]{C.RESET} Manual entry\n")
+
+    while True:
+        choice = input("Select interface [1/2/.../M]: ").strip().upper()
+        if choice == 'M':
+            return None, None
+        try:
+            idx = int(choice) - 1
+            if 0 <= idx < len(interfaces):
+                sel = interfaces[idx]
+                print(f"\n{C.GREEN}[✓] Using: {sel['iface']} — {sel['ip']}/{sel['prefix']}{C.RESET}\n")
+                return sel['ip'], sel['prefix']
+        except ValueError:
+            pass
+        print(f"{C.RED}  Invalid choice.{C.RESET}")
+
 
 # ──────────────────────────────────────────────
 # PING (ICMP)
@@ -238,16 +331,20 @@ def main():
         print(f"{C.YELLOW}[!] scapy not found — using TCP fallback for host discovery{C.RESET}")
         print(f"{C.DIM}    pip install scapy for ICMP ping sweep{C.RESET}\n")
 
-    # ── Get IP & Subnet ──
+    # ── Get IP & Subnet (Auto-detect) ──
     try:
-        local_ip = input(f"{C.BOLD}Enter your IP address: {C.RESET}").strip()
-        subnet   = input(f"{C.BOLD}Enter subnet mask (e.g. 255.255.255.0 or /24): {C.RESET}").strip()
+        print(f"{C.CYAN}[*] Detecting network interfaces...{C.RESET}\n")
+        interfaces = auto_detect_interfaces()
+        local_ip, prefix = select_interface(interfaces)
 
-        # Normalize subnet input
-        if subnet.startswith('/'):
-            prefix = int(subnet[1:])
-        else:
-            prefix = ipaddress.IPv4Network(f"0.0.0.0/{subnet}").prefixlen
+        # Manual fallback
+        if local_ip is None:
+            local_ip = input(f"{C.BOLD}Enter your IP address: {C.RESET}").strip()
+            subnet   = input(f"{C.BOLD}Enter subnet mask (e.g. 255.255.255.0 or /24): {C.RESET}").strip()
+            if subnet.startswith('/'):
+                prefix = int(subnet[1:])
+            else:
+                prefix = ipaddress.IPv4Network(f"0.0.0.0/{subnet}").prefixlen
 
         network = ipaddress.IPv4Network(f"{local_ip}/{prefix}", strict=False)
 
